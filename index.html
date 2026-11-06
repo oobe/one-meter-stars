@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#02040a" />
+    <title>一米星空</title>
+    <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
+    <script src="app.js" defer></script>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="experience" aria-label="一米星空互動示意">
+      <a-scene
+        id="star-scene"
+        embedded
+        vr-mode-ui="enabled: false"
+        renderer="colorManagement: true; antialias: true; physicallyCorrectLights: false"
+        background="color: #02040a"
+        aria-label="直徑一米的星空">
+        <a-entity id="sky" star-field="count: 112; radius: 0.5; seed: 240311"></a-entity>
+        <a-entity id="camera-rig" position="0 0 0">
+          <a-camera
+            id="camera"
+            position="0 0 0"
+            fov="76"
+            look-controls="magicWindowTrackingEnabled: false">
+          </a-camera>
+        </a-entity>
+      </a-scene>
+
+      <header class="masthead">
+        <p class="kicker">一米星空／初始觀測</p>
+        <h1>在星球的中心</h1>
+        <p class="intro">112 顆示意星分布於直徑 1 m 的天球內壁。</p>
+      </header>
+
+      <aside class="legend" aria-label="星空說明">
+        <span class="legend-dot bright"></span><span>亮星</span>
+        <span class="legend-dot faint"></span><span>暗星</span>
+        <p>拖曳或滑動以環視</p>
+      </aside>
+
+      <button class="reset-view" type="button" id="reset-view">回到初始視角</button>
+      <p class="scale" aria-label="天球直徑一公尺">Ø 1 m</p>
+    </main>
+  </body>
+</html>
