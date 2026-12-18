@@ -81,10 +81,87 @@ AFRAME.registerComponent('earth-surface', {
   }
 });
 
+AFRAME.registerComponent('reference-lines', {
+  init() {
+    this.root = new THREE.Group();
+    this.ecliptic = makeReferenceRing(0.492, THREE.MathUtils.degToRad(23.439), '#d8bd76');
+    this.equator = makeReferenceRing(0.491, 0, '#aec9ed');
+    this.ecliptic.visible = true;
+    this.equator.visible = false;
+    this.root.add(this.ecliptic, this.equator);
+    this.el.setObject3D('reference-lines', this.root);
+  },
+  setEcliptic(visible) { this.ecliptic.visible = visible; },
+  setEquator(visible) { this.equator.visible = visible; },
+  remove() {
+    this.root.traverse(item => {
+      if (item.geometry) item.geometry.dispose();
+      if (item.material) item.material.dispose();
+    });
+    this.el.removeObject3D('reference-lines');
+  }
+});
+
+function makeReferenceRing(radius, tilt, color) {
+  const points = [];
+  for (let step = 0; step <= 160; step += 1) {
+    const angle = (step / 160) * Math.PI * 2;
+    points.push(new THREE.Vector3(
+      radius * Math.cos(angle),
+      radius * Math.sin(angle) * Math.sin(tilt),
+      radius * Math.sin(angle) * Math.cos(tilt)
+    ));
+  }
+  return new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(points),
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.58, depthWrite: false })
+  );
+}
+
+function createReferenceControls(scene) {
+  const dock = document.createElement('nav');
+  dock.className = 'reference-controls';
+  dock.setAttribute('aria-label', '天球與地面顯示控制');
+  const controls = [
+    { key: 'ecliptic', label: '天球黃道參考線', active: true, icon: '<ellipse cx="12" cy="12" rx="8.5" ry="3.4" transform="rotate(-23 12 12)"/><path d="M4 14.5 20 9.5"/>' },
+    { key: 'equator', label: '天球赤道參考線', active: false, icon: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16"/>' },
+    { key: 'ground', label: '地面', active: true, icon: '<path d="M4 15a8 8 0 0 1 16 0"/><path d="M3 15h18"/><path d="M7 18h10"/>' }
+  ];
+  const state = Object.fromEntries(controls.map(control => [control.key, control.active]));
+
+  controls.forEach(control => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'reference-toggle';
+    button.dataset.reference = control.key;
+    button.setAttribute('aria-label', control.label);
+    button.title = control.label;
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${control.icon}</svg>`;
+    updateReferenceButton(button, state[control.key]);
+    button.addEventListener('click', () => {
+      state[control.key] = !state[control.key];
+      updateReferenceButton(button, state[control.key]);
+      const references = scene.components['reference-lines'];
+      if (control.key === 'ecliptic') references.setEcliptic(state.ecliptic);
+      if (control.key === 'equator') references.setEquator(state.equator);
+      if (control.key === 'ground') scene.components['earth-surface'].earth.visible = state.ground;
+    });
+    dock.append(button);
+  });
+  document.querySelector('.experience').append(dock);
+}
+
+function updateReferenceButton(button, active) {
+  button.classList.toggle('is-active', active);
+  button.setAttribute('aria-pressed', String(active));
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   const scene = document.querySelector('#star-scene');
   document.querySelector('#camera').setAttribute('camera', 'near: 0.00001; far: 2');
   scene.setAttribute('earth-surface', '');
+  scene.setAttribute('reference-lines', '');
+  createReferenceControls(scene);
   const orient = () => requestAnimationFrame(setTamsuiZenithView);
   if (scene.hasLoaded) orient();
   else scene.addEventListener('loaded', orient, { once: true });
