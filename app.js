@@ -32,3 +32,39 @@ function makeLabel(text){const c=document.createElement('canvas');c.width=768;c.
 function seededRandom(seed){let value=seed>>>0;return()=>{value+=0x6D2B79F5;let t=value;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)/4294967296;};}
 
 window.addEventListener('DOMContentLoaded',()=>{const camera=document.querySelector('#camera'),entity=document.querySelector('#zodiac'),lineToggle=document.querySelector('#toggle-lines'),labelToggle=document.querySelector('#toggle-labels'),select=document.querySelector('#constellation-select'),detail=document.querySelector('#constellation-detail'),layer=()=>entity.components['zodiac-layer'];zodiac.forEach(({id,zh,latin})=>{const o=document.createElement('option');o.value=id;o.textContent=`${zh} · ${latin}`;select.append(o);});const show=id=>{const item=zodiac.find(v=>v.id===id);if(!item){detail.innerHTML='<p>選取一個星座，查看主星的星等、色溫與 J2000 座標。</p>';layer().resetFocus();return;}layer().focus(id);detail.innerHTML=`<p class="detail-title">${item.zh} <i>${item.latin}</i></p><p class="myth">${item.myth}</p><div class="star-list">${item.stars.map(([name,mag,ra,dec,temp])=>`<div><b>${name}</b><span>${mag.toFixed(2)} 等 · ${temp.toLocaleString()} K</span><small>RA ${ra.toFixed(3)}h · Dec ${dec.toFixed(3)}°</small></div>`).join('')}</div>`;};lineToggle.addEventListener('change',()=>layer().setLines(lineToggle.checked));labelToggle.addEventListener('change',()=>layer().setLabels(labelToggle.checked));select.addEventListener('change',()=>show(select.value));document.querySelector('#reset-view').addEventListener('click',()=>{camera.setAttribute('rotation','0 0 0');const controls=camera.components['look-controls'];if(controls){controls.pitchObject.rotation.set(0,0,0);controls.yawObject.rotation.set(0,0,0);}});});
+// Observer location: Tamsui CWA station (25.164889° N, 121.448906° E).
+// The 1 cm sphere is treated as Earth; its surface normal is the local zenith.
+const observerLocation = { latitude: 25.164889, longitude: 121.448906, radius: 0.01 };
+
+function observerPosition({ latitude, longitude, radius }) {
+  const latitudeRadians = THREE.MathUtils.degToRad(latitude);
+  const longitudeRadians = THREE.MathUtils.degToRad(longitude);
+  return new THREE.Vector3(
+    radius * Math.cos(latitudeRadians) * Math.sin(longitudeRadians),
+    radius * Math.sin(latitudeRadians),
+    -radius * Math.cos(latitudeRadians) * Math.cos(longitudeRadians)
+  );
+}
+
+function setTamsuiZenithView() {
+  const rig = document.querySelector('#camera-rig');
+  const camera = document.querySelector('#camera');
+  if (!rig || !camera) return;
+
+  const position = observerPosition(observerLocation);
+  rig.object3D.position.copy(position);
+  rig.setAttribute('position', position);
+
+  const zenith = position.clone().normalize();
+  const localNorth = new THREE.Vector3(0, 1, 0).addScaledVector(zenith, -zenith.y).normalize();
+  camera.object3D.up.copy(localNorth);
+  camera.object3D.lookAt(position.clone().add(zenith));
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  const scene = document.querySelector('#star-scene');
+  const orient = () => requestAnimationFrame(setTamsuiZenithView);
+  if (scene.hasLoaded) orient();
+  else scene.addEventListener('loaded', orient, { once: true });
+  document.querySelector('#reset-view').addEventListener('click', orient);
+});
