@@ -31,7 +31,7 @@ function createStarTexture(){const c=document.createElement('canvas');c.width=c.
 function makeLabel(text){const c=document.createElement('canvas');c.width=768;c.height=96;const x=c.getContext('2d');x.font='34px "PingFang TC", sans-serif';x.fillStyle='rgba(242,232,197,.92)';x.textAlign='center';x.fillText(text,384,61);const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;const s=new THREE.Sprite(new THREE.SpriteMaterial({map:t,transparent:true,depthWrite:false}));s.scale.set(.16,.02,1);return s;}
 function seededRandom(seed){let value=seed>>>0;return()=>{value+=0x6D2B79F5;let t=value;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)/4294967296;};}
 
-window.addEventListener('DOMContentLoaded',()=>{const camera=document.querySelector('#camera'),entity=document.querySelector('#zodiac'),lineToggle=document.querySelector('#toggle-lines'),labelToggle=document.querySelector('#toggle-labels'),select=document.querySelector('#constellation-select'),detail=document.querySelector('#constellation-detail'),layer=()=>entity.components['zodiac-layer'];zodiac.forEach(({id,zh,latin})=>{const o=document.createElement('option');o.value=id;o.textContent=`${zh} · ${latin}`;select.append(o);});const show=id=>{const item=zodiac.find(v=>v.id===id);if(!item){detail.innerHTML='<p>選取一個星座，查看主星的星等、色溫與 J2000 座標。</p>';layer().resetFocus();return;}layer().focus(id);detail.innerHTML=`<p class="detail-title">${item.zh} <i>${item.latin}</i></p><p class="myth">${item.myth}</p><div class="star-list">${item.stars.map(([name,mag,ra,dec,temp])=>`<div><b>${name}</b><span>${mag.toFixed(2)} 等 · ${temp.toLocaleString()} K</span><small>RA ${ra.toFixed(3)}h · Dec ${dec.toFixed(3)}°</small></div>`).join('')}</div>`;};lineToggle.addEventListener('change',()=>layer().setLines(lineToggle.checked));labelToggle.addEventListener('change',()=>layer().setLabels(labelToggle.checked));select.addEventListener('change',()=>show(select.value));document.querySelector('#reset-view').addEventListener('click',()=>{camera.setAttribute('rotation','0 0 0');const controls=camera.components['look-controls'];if(controls){controls.pitchObject.rotation.set(0,0,0);controls.yawObject.rotation.set(0,0,0);}});});
+window.addEventListener('DOMContentLoaded',()=>{const entity=document.querySelector('#zodiac'),lineToggle=document.querySelector('#toggle-lines'),labelToggle=document.querySelector('#toggle-labels'),select=document.querySelector('#constellation-select'),detail=document.querySelector('#constellation-detail'),layer=()=>entity.components['zodiac-layer'];zodiac.forEach(({id,zh,latin})=>{const o=document.createElement('option');o.value=id;o.textContent=`${zh} · ${latin}`;select.append(o);});const show=id=>{const item=zodiac.find(v=>v.id===id);if(!item){detail.innerHTML='<p>選取一個星座，查看主星的星等、色溫與 J2000 座標。</p>';layer().resetFocus();return;}layer().focus(id);detail.innerHTML=`<p class="detail-title">${item.zh} <i>${item.latin}</i></p><p class="myth">${item.myth}</p><div class="star-list">${item.stars.map(([name,mag,ra,dec,temp])=>`<div><b>${name}</b><span>${mag.toFixed(2)} 等 · ${temp.toLocaleString()} K</span><small>RA ${ra.toFixed(3)}h · Dec ${dec.toFixed(3)}°</small></div>`).join('')}</div>`;};lineToggle.addEventListener('change',()=>layer().setLines(lineToggle.checked));labelToggle.addEventListener('change',()=>layer().setLabels(labelToggle.checked));select.addEventListener('change',()=>show(select.value));});
 // Observer location: Tamsui CWA station (25.164889° N, 121.448906° E).
 // The 1 cm sphere is treated as Earth; its surface normal is the local zenith.
 const observerLocation = {
@@ -52,6 +52,9 @@ function observerPosition({ latitude, longitude, earthRadius, elevation }) {
   );
 }
 
+// look-controls rewrites the camera's rotation every frame, so the local
+// horizon frame lives on the rig: rig +Y = zenith, -Z = north, +X = east.
+// look-controls then pans around the local zenith instead of the celestial pole.
 function setTamsuiZenithView() {
   const rig = document.querySelector('#camera-rig');
   const camera = document.querySelector('#camera');
@@ -59,12 +62,21 @@ function setTamsuiZenithView() {
 
   const position = observerPosition(observerLocation);
   rig.object3D.position.copy(position);
-  rig.setAttribute('position', position);
 
   const zenith = position.clone().normalize();
-  const localNorth = new THREE.Vector3(0, 1, 0).addScaledVector(zenith, -zenith.y).normalize();
-  camera.object3D.up.copy(localNorth);
-  camera.object3D.lookAt(position.clone().add(zenith));
+  const north = new THREE.Vector3(0, 1, 0).addScaledVector(zenith, -zenith.y).normalize();
+  const east = new THREE.Vector3().crossVectors(north, zenith).normalize();
+  const south = north.clone().negate();
+  rig.object3D.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(east, zenith, south));
+
+  // Face south, then tilt up to the zenith so local north is at the top of the screen.
+  const controls = camera.components['look-controls'];
+  if (controls) {
+    controls.yawObject.rotation.set(0, Math.PI, 0);
+    controls.pitchObject.rotation.set(Math.PI / 2, 0, 0);
+  } else {
+    camera.object3D.rotation.set(Math.PI / 2, Math.PI, 0, 'YXZ');
+  }
 }
 
 AFRAME.registerComponent('earth-surface', {
@@ -102,14 +114,16 @@ AFRAME.registerComponent('reference-lines', {
   }
 });
 
+// Great circle tilted about the equinox axis (RA 0h, -Z), using the same
+// frame as skyPosition(): angle is ecliptic longitude when tilt is the obliquity.
 function makeReferenceRing(radius, tilt, color) {
   const points = [];
   for (let step = 0; step <= 160; step += 1) {
     const angle = (step / 160) * Math.PI * 2;
     points.push(new THREE.Vector3(
-      radius * Math.cos(angle),
+      radius * Math.sin(angle) * Math.cos(tilt),
       radius * Math.sin(angle) * Math.sin(tilt),
-      radius * Math.sin(angle) * Math.cos(tilt)
+      -radius * Math.cos(angle)
     ));
   }
   return new THREE.Line(
