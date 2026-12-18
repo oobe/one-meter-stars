@@ -160,3 +160,15 @@ h1 {
 }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* VR Box mode: only the VR Box toggle stays on screen. */
+.reference-toggle[data-reference="vrbox"].is-active { color: #e8eef9; }
+.vrbox-mode .masthead,
+.vrbox-mode .catalogue,
+.vrbox-mode .legend,
+.vrbox-mode .reset-view,
+.vrbox-mode .scale,
+.vrbox-mode .a-enter-vr,
+.vrbox-mode .a-enter-ar,
+.vrbox-mode .reference-toggle:not([data-reference="vrbox"]) { display: none !important; }
+.vrbox-mode .reference-controls { bottom: 0.6rem; border-color: transparent; background: rgba(2, 4, 10, 0.3); opacity: 0.55; }

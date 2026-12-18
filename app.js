@@ -81,7 +81,7 @@ function setTamsuiZenithView() {
 
 AFRAME.registerComponent('earth-surface', {
   init() {
-    const geometry = new THREE.SphereGeometry(observerLocation.earthRadius, 48, 24);
+    const geometry = new THREE.SphereGeometry(observerLocation.earthRadius, 192, 96);
     const material = new THREE.MeshBasicMaterial({ color: '#4f9a3f' });
     this.earth = new THREE.Mesh(geometry, material);
     this.el.setObject3D('earth-surface', this.earth);
@@ -177,7 +177,188 @@ window.addEventListener('DOMContentLoaded', () => {
   scene.setAttribute('reference-lines', '');
   createReferenceControls(scene);
   const orient = () => requestAnimationFrame(setTamsuiZenithView);
-  if (scene.hasLoaded) orient();
-  else scene.addEventListener('loaded', orient, { once: true });
+  const ready = () => {
+    orient();
+    document.querySelector('.reference-controls').append(createVrboxToggle(scene, orient));
+  };
+  if (scene.hasLoaded) ready();
+  else scene.addEventListener('loaded', ready, { once: true });
   document.querySelector('#reset-view').addEventListener('click', orient);
 });
+
+// ---------------------------------------------------------------------------
+// VR Box mode: side-by-side stereo for phone headsets, driven by the gyroscope.
+// ---------------------------------------------------------------------------
+
+// Eye separation at the scene's scale: 0.064 m eyes on a 1.6 m person,
+// scaled to the 0.0004 m observer height.
+const VRBOX_EYE_SEPARATION = 0.000016;
+
+function installStereoRenderer(scene) {
+  const renderer = scene.renderer;
+  const renderMono = renderer.render.bind(renderer);
+  const stereo = new THREE.StereoCamera();
+  const size = new THREE.Vector2();
+  stereo.aspect = 0.5;
+  stereo.eyeSep = VRBOX_EYE_SEPARATION;
+
+  const state = { enabled: false };
+  renderer.render = (object, camera) => {
+    if (!state.enabled || renderer.xr.isPresenting) {
+      renderMono(object, camera);
+      return;
+    }
+    if (object.matrixWorldAutoUpdate !== false) object.updateMatrixWorld();
+    if (camera.parent === null && camera.matrixWorldAutoUpdate !== false) camera.updateMatrixWorld();
+    stereo.update(camera);
+    renderer.getSize(size);
+    const half = size.width / 2;
+    renderer.setScissorTest(true);
+    renderer.setScissor(0, 0, half, size.height);
+    renderer.setViewport(0, 0, half, size.height);
+    renderMono(object, stereo.cameraL);
+    renderer.setScissor(half, 0, half, size.height);
+    renderer.setViewport(half, 0, half, size.height);
+    renderMono(object, stereo.cameraR);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, size.width, size.height);
+  };
+  return state;
+}
+
+// Turns DeviceOrientation angles into a camera quaternion in the rig's local
+// horizon frame (+Y zenith, -Z north, +X east). Same maths as three.js's
+// DeviceOrientationControls.
+const gyroEuler = new THREE.Euler();
+const gyroScreenTwist = new THREE.Quaternion();
+const gyroLookForward = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const gyroZAxis = new THREE.Vector3(0, 0, 1);
+
+function deviceOrientationQuaternion(target, alpha, beta, gamma, screenAngle) {
+  gyroEuler.set(beta, alpha, -gamma, 'YXZ');
+  target.setFromEuler(gyroEuler);
+  target.multiply(gyroLookForward);
+  target.multiply(gyroScreenTwist.setFromAxisAngle(gyroZAxis, -screenAngle));
+  return target;
+}
+
+function screenAngle() {
+  const angle = screen.orientation ? screen.orientation.angle : window.orientation;
+  return THREE.MathUtils.degToRad(Number(angle) || 0);
+}
+
+function createGyroTracker(camera) {
+  let listening = null;
+  let headingOffset = null;
+  let onFirstReading = null;
+
+  const handle = event => {
+    if (event.alpha === null || event.beta === null || event.gamma === null) return;
+    let alpha = event.alpha;
+    // iOS reports alpha from an arbitrary start; webkitCompassHeading gives
+    // the heading clockwise from north, so align once to true north.
+    if (typeof event.webkitCompassHeading === 'number') {
+      if (headingOffset === null) headingOffset = (360 - event.webkitCompassHeading) - alpha;
+      alpha += headingOffset;
+    }
+    if (onFirstReading) {
+      onFirstReading();
+      onFirstReading = null;
+    }
+    deviceOrientationQuaternion(
+      camera.object3D.quaternion,
+      THREE.MathUtils.degToRad(alpha),
+      THREE.MathUtils.degToRad(event.beta),
+      THREE.MathUtils.degToRad(event.gamma),
+      screenAngle()
+    );
+  };
+
+  return {
+    start(firstReading) {
+      if (listening) return;
+      headingOffset = null;
+      onFirstReading = firstReading;
+      // Android Chrome sends north-referenced angles on deviceorientationabsolute.
+      listening = 'ondeviceorientationabsolute' in window ? 'deviceorientationabsolute' : 'deviceorientation';
+      window.addEventListener(listening, handle);
+    },
+    stop() {
+      if (!listening) return;
+      window.removeEventListener(listening, handle);
+      listening = null;
+      onFirstReading = null;
+    }
+  };
+}
+
+// iOS 13+ only grants motion sensors from inside a user gesture.
+function requestOrientationPermission() {
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    return DeviceOrientationEvent.requestPermission().then(result => result === 'granted').catch(() => false);
+  }
+  return Promise.resolve(true);
+}
+
+function enterFullscreenLandscape() {
+  const root = document.documentElement;
+  if (!root.requestFullscreen || document.fullscreenElement) return;
+  root.requestFullscreen({ navigationUI: 'hide' })
+    .then(() => screen.orientation && screen.orientation.lock ? screen.orientation.lock('landscape') : null)
+    .catch(() => {});
+}
+
+function exitFullscreen() {
+  if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
+  if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+}
+
+function createVrboxToggle(scene, onExit) {
+  const camera = document.querySelector('#camera');
+  const stereo = installStereoRenderer(scene);
+  const gyro = createGyroTracker(camera);
+  let wakeLock = null;
+  let active = false;
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'reference-toggle vrbox-toggle';
+  button.dataset.reference = 'vrbox';
+  button.setAttribute('aria-label', 'VR Box 模式');
+  button.title = 'VR Box 模式';
+  button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 8.5h17v8h-5.2l-1.9-2.6a1.2 1.2 0 0 0-1.9 0l-1.9 2.6H3.5z"/><circle cx="8" cy="12.2" r="1.6"/><circle cx="16" cy="12.2" r="1.6"/></svg>';
+  updateReferenceButton(button, false);
+
+  const setActive = next => {
+    active = next;
+    updateReferenceButton(button, active);
+    document.body.classList.toggle('vrbox-mode', active);
+    stereo.enabled = active;
+
+    if (active) {
+      // Touch dragging stays as a fallback until the gyroscope reports in.
+      gyro.start(() => camera.setAttribute('look-controls', 'enabled', false));
+      enterFullscreenLandscape();
+      if (navigator.wakeLock) navigator.wakeLock.request('screen').then(lock => { wakeLock = lock; }).catch(() => {});
+    } else {
+      gyro.stop();
+      camera.setAttribute('look-controls', 'enabled', true);
+      exitFullscreen();
+      if (wakeLock) wakeLock.release().catch(() => {});
+      wakeLock = null;
+      onExit();
+    }
+    window.dispatchEvent(new Event('resize'));
+  };
+
+  button.addEventListener('click', () => {
+    if (active) {
+      setActive(false);
+      return;
+    }
+    // Ask for the sensors first, while still inside the tap.
+    requestOrientationPermission().then(() => setActive(true));
+  });
+
+  return button;
+}
