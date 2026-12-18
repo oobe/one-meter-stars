@@ -32,3 +32,138 @@ function makeLabel(text){const c=document.createElement('canvas');c.width=768;c.
 function seededRandom(seed){let value=seed>>>0;return()=>{value+=0x6D2B79F5;let t=value;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)/4294967296;};}
 
 window.addEventListener('DOMContentLoaded',()=>{const camera=document.querySelector('#camera'),entity=document.querySelector('#zodiac'),lineToggle=document.querySelector('#toggle-lines'),labelToggle=document.querySelector('#toggle-labels'),select=document.querySelector('#constellation-select'),detail=document.querySelector('#constellation-detail'),layer=()=>entity.components['zodiac-layer'];zodiac.forEach(({id,zh,latin})=>{const o=document.createElement('option');o.value=id;o.textContent=`${zh} · ${latin}`;select.append(o);});const show=id=>{const item=zodiac.find(v=>v.id===id);if(!item){detail.innerHTML='<p>選取一個星座，查看主星的星等、色溫與 J2000 座標。</p>';layer().resetFocus();return;}layer().focus(id);detail.innerHTML=`<p class="detail-title">${item.zh} <i>${item.latin}</i></p><p class="myth">${item.myth}</p><div class="star-list">${item.stars.map(([name,mag,ra,dec,temp])=>`<div><b>${name}</b><span>${mag.toFixed(2)} 等 · ${temp.toLocaleString()} K</span><small>RA ${ra.toFixed(3)}h · Dec ${dec.toFixed(3)}°</small></div>`).join('')}</div>`;};lineToggle.addEventListener('change',()=>layer().setLines(lineToggle.checked));labelToggle.addEventListener('change',()=>layer().setLabels(labelToggle.checked));select.addEventListener('change',()=>show(select.value));document.querySelector('#reset-view').addEventListener('click',()=>{camera.setAttribute('rotation','0 0 0');const controls=camera.components['look-controls'];if(controls){controls.pitchObject.rotation.set(0,0,0);controls.yawObject.rotation.set(0,0,0);}});});
+// Observer location: Tamsui CWA station (25.164889° N, 121.448906° E).
+// The 1 cm sphere is treated as Earth; its surface normal is the local zenith.
+const observerLocation = {
+  latitude: 25.164889,
+  longitude: 121.448906,
+  earthRadius: 0.01,
+  elevation: 0.0004
+};
+
+function observerPosition({ latitude, longitude, earthRadius, elevation }) {
+  const radius = earthRadius + elevation;
+  const latitudeRadians = THREE.MathUtils.degToRad(latitude);
+  const longitudeRadians = THREE.MathUtils.degToRad(longitude);
+  return new THREE.Vector3(
+    radius * Math.cos(latitudeRadians) * Math.sin(longitudeRadians),
+    radius * Math.sin(latitudeRadians),
+    -radius * Math.cos(latitudeRadians) * Math.cos(longitudeRadians)
+  );
+}
+
+function setTamsuiZenithView() {
+  const rig = document.querySelector('#camera-rig');
+  const camera = document.querySelector('#camera');
+  if (!rig || !camera) return;
+
+  const position = observerPosition(observerLocation);
+  rig.object3D.position.copy(position);
+  rig.setAttribute('position', position);
+
+  const zenith = position.clone().normalize();
+  const localNorth = new THREE.Vector3(0, 1, 0).addScaledVector(zenith, -zenith.y).normalize();
+  camera.object3D.up.copy(localNorth);
+  camera.object3D.lookAt(position.clone().add(zenith));
+}
+
+AFRAME.registerComponent('earth-surface', {
+  init() {
+    const geometry = new THREE.SphereGeometry(observerLocation.earthRadius, 48, 24);
+    const material = new THREE.MeshBasicMaterial({ color: '#4f9a3f' });
+    this.earth = new THREE.Mesh(geometry, material);
+    this.el.setObject3D('earth-surface', this.earth);
+  },
+  remove() {
+    this.earth.geometry.dispose();
+    this.earth.material.dispose();
+    this.el.removeObject3D('earth-surface');
+  }
+});
+
+AFRAME.registerComponent('reference-lines', {
+  init() {
+    this.root = new THREE.Group();
+    this.ecliptic = makeReferenceRing(0.492, THREE.MathUtils.degToRad(23.439), '#d8bd76');
+    this.equator = makeReferenceRing(0.491, 0, '#aec9ed');
+    this.ecliptic.visible = true;
+    this.equator.visible = false;
+    this.root.add(this.ecliptic, this.equator);
+    this.el.setObject3D('reference-lines', this.root);
+  },
+  setEcliptic(visible) { this.ecliptic.visible = visible; },
+  setEquator(visible) { this.equator.visible = visible; },
+  remove() {
+    this.root.traverse(item => {
+      if (item.geometry) item.geometry.dispose();
+      if (item.material) item.material.dispose();
+    });
+    this.el.removeObject3D('reference-lines');
+  }
+});
+
+function makeReferenceRing(radius, tilt, color) {
+  const points = [];
+  for (let step = 0; step <= 160; step += 1) {
+    const angle = (step / 160) * Math.PI * 2;
+    points.push(new THREE.Vector3(
+      radius * Math.cos(angle),
+      radius * Math.sin(angle) * Math.sin(tilt),
+      radius * Math.sin(angle) * Math.cos(tilt)
+    ));
+  }
+  return new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(points),
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.58, depthWrite: false })
+  );
+}
+
+function createReferenceControls(scene) {
+  const dock = document.createElement('nav');
+  dock.className = 'reference-controls';
+  dock.setAttribute('aria-label', '天球與地面顯示控制');
+  const controls = [
+    { key: 'ecliptic', label: '天球黃道參考線', active: true, icon: '<ellipse cx="12" cy="12" rx="8.5" ry="3.4" transform="rotate(-23 12 12)"/><path d="M4 14.5 20 9.5"/>' },
+    { key: 'equator', label: '天球赤道參考線', active: false, icon: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16"/>' },
+    { key: 'ground', label: '地面', active: true, icon: '<path d="M4 15a8 8 0 0 1 16 0"/><path d="M3 15h18"/><path d="M7 18h10"/>' }
+  ];
+  const state = Object.fromEntries(controls.map(control => [control.key, control.active]));
+
+  controls.forEach(control => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'reference-toggle';
+    button.dataset.reference = control.key;
+    button.setAttribute('aria-label', control.label);
+    button.title = control.label;
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${control.icon}</svg>`;
+    updateReferenceButton(button, state[control.key]);
+    button.addEventListener('click', () => {
+      state[control.key] = !state[control.key];
+      updateReferenceButton(button, state[control.key]);
+      const references = scene.components['reference-lines'];
+      if (control.key === 'ecliptic') references.setEcliptic(state.ecliptic);
+      if (control.key === 'equator') references.setEquator(state.equator);
+      if (control.key === 'ground') scene.components['earth-surface'].earth.visible = state.ground;
+    });
+    dock.append(button);
+  });
+  document.querySelector('.experience').append(dock);
+}
+
+function updateReferenceButton(button, active) {
+  button.classList.toggle('is-active', active);
+  button.setAttribute('aria-pressed', String(active));
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  const scene = document.querySelector('#star-scene');
+  document.querySelector('#camera').setAttribute('camera', 'near: 0.00001; far: 2');
+  scene.setAttribute('earth-surface', '');
+  scene.setAttribute('reference-lines', '');
+  createReferenceControls(scene);
+  const orient = () => requestAnimationFrame(setTamsuiZenithView);
+  if (scene.hasLoaded) orient();
+  else scene.addEventListener('loaded', orient, { once: true });
+  document.querySelector('#reset-view').addEventListener('click', orient);
+});
