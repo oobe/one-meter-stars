@@ -31,7 +31,7 @@ function createStarTexture(){const c=document.createElement('canvas');c.width=c.
 function makeLabel(text){const c=document.createElement('canvas');c.width=768;c.height=96;const x=c.getContext('2d');x.font='34px "PingFang TC", sans-serif';x.fillStyle='rgba(242,232,197,.92)';x.textAlign='center';x.fillText(text,384,61);const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;const s=new THREE.Sprite(new THREE.SpriteMaterial({map:t,transparent:true,depthWrite:false}));s.scale.set(.16,.02,1);return s;}
 function seededRandom(seed){let value=seed>>>0;return()=>{value+=0x6D2B79F5;let t=value;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)/4294967296;};}
 
-window.addEventListener('DOMContentLoaded',()=>{const camera=document.querySelector('#camera'),entity=document.querySelector('#zodiac'),lineToggle=document.querySelector('#toggle-lines'),labelToggle=document.querySelector('#toggle-labels'),select=document.querySelector('#constellation-select'),detail=document.querySelector('#constellation-detail'),layer=()=>entity.components['zodiac-layer'];zodiac.forEach(({id,zh,latin})=>{const o=document.createElement('option');o.value=id;o.textContent=`${zh} · ${latin}`;select.append(o);});const show=id=>{const item=zodiac.find(v=>v.id===id);if(!item){detail.innerHTML='<p>選取一個星座，查看主星的星等、色溫與 J2000 座標。</p>';layer().resetFocus();return;}layer().focus(id);detail.innerHTML=`<p class="detail-title">${item.zh} <i>${item.latin}</i></p><p class="myth">${item.myth}</p><div class="star-list">${item.stars.map(([name,mag,ra,dec,temp])=>`<div><b>${name}</b><span>${mag.toFixed(2)} 等 · ${temp.toLocaleString()} K</span><small>RA ${ra.toFixed(3)}h · Dec ${dec.toFixed(3)}°</small></div>`).join('')}</div>`;};lineToggle.addEventListener('change',()=>layer().setLines(lineToggle.checked));labelToggle.addEventListener('change',()=>layer().setLabels(labelToggle.checked));select.addEventListener('change',()=>show(select.value));document.querySelector('#reset-view').addEventListener('click',()=>{camera.setAttribute('rotation','0 0 0');const controls=camera.components['look-controls'];if(controls){controls.pitchObject.rotation.set(0,0,0);controls.yawObject.rotation.set(0,0,0);}});});
+window.addEventListener('DOMContentLoaded',()=>{const entity=document.querySelector('#zodiac'),lineToggle=document.querySelector('#toggle-lines'),labelToggle=document.querySelector('#toggle-labels'),select=document.querySelector('#constellation-select'),detail=document.querySelector('#constellation-detail'),layer=()=>entity.components['zodiac-layer'];zodiac.forEach(({id,zh,latin})=>{const o=document.createElement('option');o.value=id;o.textContent=`${zh} · ${latin}`;select.append(o);});const show=id=>{const item=zodiac.find(v=>v.id===id);if(!item){detail.innerHTML='<p>選取一個星座，查看主星的星等、色溫與 J2000 座標。</p>';layer().resetFocus();return;}layer().focus(id);detail.innerHTML=`<p class="detail-title">${item.zh} <i>${item.latin}</i></p><p class="myth">${item.myth}</p><div class="star-list">${item.stars.map(([name,mag,ra,dec,temp])=>`<div><b>${name}</b><span>${mag.toFixed(2)} 等 · ${temp.toLocaleString()} K</span><small>RA ${ra.toFixed(3)}h · Dec ${dec.toFixed(3)}°</small></div>`).join('')}</div>`;};lineToggle.addEventListener('change',()=>layer().setLines(lineToggle.checked));labelToggle.addEventListener('change',()=>layer().setLabels(labelToggle.checked));select.addEventListener('change',()=>show(select.value));});
 // Observer location: Tamsui CWA station (25.164889° N, 121.448906° E).
 // The 1 cm sphere is treated as Earth; its surface normal is the local zenith.
 const observerLocation = {
@@ -52,6 +52,9 @@ function observerPosition({ latitude, longitude, earthRadius, elevation }) {
   );
 }
 
+// look-controls rewrites the camera's rotation every frame, so the local
+// horizon frame lives on the rig: rig +Y = zenith, -Z = north, +X = east.
+// look-controls then pans around the local zenith instead of the celestial pole.
 function setTamsuiZenithView() {
   const rig = document.querySelector('#camera-rig');
   const camera = document.querySelector('#camera');
@@ -59,17 +62,26 @@ function setTamsuiZenithView() {
 
   const position = observerPosition(observerLocation);
   rig.object3D.position.copy(position);
-  rig.setAttribute('position', position);
 
   const zenith = position.clone().normalize();
-  const localNorth = new THREE.Vector3(0, 1, 0).addScaledVector(zenith, -zenith.y).normalize();
-  camera.object3D.up.copy(localNorth);
-  camera.object3D.lookAt(position.clone().add(zenith));
+  const north = new THREE.Vector3(0, 1, 0).addScaledVector(zenith, -zenith.y).normalize();
+  const east = new THREE.Vector3().crossVectors(north, zenith).normalize();
+  const south = north.clone().negate();
+  rig.object3D.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(east, zenith, south));
+
+  // Face south, then tilt up to the zenith so local north is at the top of the screen.
+  const controls = camera.components['look-controls'];
+  if (controls) {
+    controls.yawObject.rotation.set(0, Math.PI, 0);
+    controls.pitchObject.rotation.set(Math.PI / 2, 0, 0);
+  } else {
+    camera.object3D.rotation.set(Math.PI / 2, Math.PI, 0, 'YXZ');
+  }
 }
 
 AFRAME.registerComponent('earth-surface', {
   init() {
-    const geometry = new THREE.SphereGeometry(observerLocation.earthRadius, 48, 24);
+    const geometry = new THREE.SphereGeometry(observerLocation.earthRadius, 192, 96);
     const material = new THREE.MeshBasicMaterial({ color: '#4f9a3f' });
     this.earth = new THREE.Mesh(geometry, material);
     this.el.setObject3D('earth-surface', this.earth);
@@ -102,14 +114,16 @@ AFRAME.registerComponent('reference-lines', {
   }
 });
 
+// Great circle tilted about the equinox axis (RA 0h, -Z), using the same
+// frame as skyPosition(): angle is ecliptic longitude when tilt is the obliquity.
 function makeReferenceRing(radius, tilt, color) {
   const points = [];
   for (let step = 0; step <= 160; step += 1) {
     const angle = (step / 160) * Math.PI * 2;
     points.push(new THREE.Vector3(
-      radius * Math.cos(angle),
+      radius * Math.sin(angle) * Math.cos(tilt),
       radius * Math.sin(angle) * Math.sin(tilt),
-      radius * Math.sin(angle) * Math.cos(tilt)
+      -radius * Math.cos(angle)
     ));
   }
   return new THREE.Line(
@@ -163,7 +177,188 @@ window.addEventListener('DOMContentLoaded', () => {
   scene.setAttribute('reference-lines', '');
   createReferenceControls(scene);
   const orient = () => requestAnimationFrame(setTamsuiZenithView);
-  if (scene.hasLoaded) orient();
-  else scene.addEventListener('loaded', orient, { once: true });
+  const ready = () => {
+    orient();
+    document.querySelector('.reference-controls').append(createVrboxToggle(scene, orient));
+  };
+  if (scene.hasLoaded) ready();
+  else scene.addEventListener('loaded', ready, { once: true });
   document.querySelector('#reset-view').addEventListener('click', orient);
 });
+
+// ---------------------------------------------------------------------------
+// VR Box mode: side-by-side stereo for phone headsets, driven by the gyroscope.
+// ---------------------------------------------------------------------------
+
+// Eye separation at the scene's scale: 0.064 m eyes on a 1.6 m person,
+// scaled to the 0.0004 m observer height.
+const VRBOX_EYE_SEPARATION = 0.000016;
+
+function installStereoRenderer(scene) {
+  const renderer = scene.renderer;
+  const renderMono = renderer.render.bind(renderer);
+  const stereo = new THREE.StereoCamera();
+  const size = new THREE.Vector2();
+  stereo.aspect = 0.5;
+  stereo.eyeSep = VRBOX_EYE_SEPARATION;
+
+  const state = { enabled: false };
+  renderer.render = (object, camera) => {
+    if (!state.enabled || renderer.xr.isPresenting) {
+      renderMono(object, camera);
+      return;
+    }
+    if (object.matrixWorldAutoUpdate !== false) object.updateMatrixWorld();
+    if (camera.parent === null && camera.matrixWorldAutoUpdate !== false) camera.updateMatrixWorld();
+    stereo.update(camera);
+    renderer.getSize(size);
+    const half = size.width / 2;
+    renderer.setScissorTest(true);
+    renderer.setScissor(0, 0, half, size.height);
+    renderer.setViewport(0, 0, half, size.height);
+    renderMono(object, stereo.cameraL);
+    renderer.setScissor(half, 0, half, size.height);
+    renderer.setViewport(half, 0, half, size.height);
+    renderMono(object, stereo.cameraR);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, size.width, size.height);
+  };
+  return state;
+}
+
+// Turns DeviceOrientation angles into a camera quaternion in the rig's local
+// horizon frame (+Y zenith, -Z north, +X east). Same maths as three.js's
+// DeviceOrientationControls.
+const gyroEuler = new THREE.Euler();
+const gyroScreenTwist = new THREE.Quaternion();
+const gyroLookForward = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const gyroZAxis = new THREE.Vector3(0, 0, 1);
+
+function deviceOrientationQuaternion(target, alpha, beta, gamma, screenAngle) {
+  gyroEuler.set(beta, alpha, -gamma, 'YXZ');
+  target.setFromEuler(gyroEuler);
+  target.multiply(gyroLookForward);
+  target.multiply(gyroScreenTwist.setFromAxisAngle(gyroZAxis, -screenAngle));
+  return target;
+}
+
+function screenAngle() {
+  const angle = screen.orientation ? screen.orientation.angle : window.orientation;
+  return THREE.MathUtils.degToRad(Number(angle) || 0);
+}
+
+function createGyroTracker(camera) {
+  let listening = null;
+  let headingOffset = null;
+  let onFirstReading = null;
+
+  const handle = event => {
+    if (event.alpha === null || event.beta === null || event.gamma === null) return;
+    let alpha = event.alpha;
+    // iOS reports alpha from an arbitrary start; webkitCompassHeading gives
+    // the heading clockwise from north, so align once to true north.
+    if (typeof event.webkitCompassHeading === 'number') {
+      if (headingOffset === null) headingOffset = (360 - event.webkitCompassHeading) - alpha;
+      alpha += headingOffset;
+    }
+    if (onFirstReading) {
+      onFirstReading();
+      onFirstReading = null;
+    }
+    deviceOrientationQuaternion(
+      camera.object3D.quaternion,
+      THREE.MathUtils.degToRad(alpha),
+      THREE.MathUtils.degToRad(event.beta),
+      THREE.MathUtils.degToRad(event.gamma),
+      screenAngle()
+    );
+  };
+
+  return {
+    start(firstReading) {
+      if (listening) return;
+      headingOffset = null;
+      onFirstReading = firstReading;
+      // Android Chrome sends north-referenced angles on deviceorientationabsolute.
+      listening = 'ondeviceorientationabsolute' in window ? 'deviceorientationabsolute' : 'deviceorientation';
+      window.addEventListener(listening, handle);
+    },
+    stop() {
+      if (!listening) return;
+      window.removeEventListener(listening, handle);
+      listening = null;
+      onFirstReading = null;
+    }
+  };
+}
+
+// iOS 13+ only grants motion sensors from inside a user gesture.
+function requestOrientationPermission() {
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    return DeviceOrientationEvent.requestPermission().then(result => result === 'granted').catch(() => false);
+  }
+  return Promise.resolve(true);
+}
+
+function enterFullscreenLandscape() {
+  const root = document.documentElement;
+  if (!root.requestFullscreen || document.fullscreenElement) return;
+  root.requestFullscreen({ navigationUI: 'hide' })
+    .then(() => screen.orientation && screen.orientation.lock ? screen.orientation.lock('landscape') : null)
+    .catch(() => {});
+}
+
+function exitFullscreen() {
+  if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
+  if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+}
+
+function createVrboxToggle(scene, onExit) {
+  const camera = document.querySelector('#camera');
+  const stereo = installStereoRenderer(scene);
+  const gyro = createGyroTracker(camera);
+  let wakeLock = null;
+  let active = false;
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'reference-toggle vrbox-toggle';
+  button.dataset.reference = 'vrbox';
+  button.setAttribute('aria-label', 'VR Box 模式');
+  button.title = 'VR Box 模式';
+  button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 8.5h17v8h-5.2l-1.9-2.6a1.2 1.2 0 0 0-1.9 0l-1.9 2.6H3.5z"/><circle cx="8" cy="12.2" r="1.6"/><circle cx="16" cy="12.2" r="1.6"/></svg>';
+  updateReferenceButton(button, false);
+
+  const setActive = next => {
+    active = next;
+    updateReferenceButton(button, active);
+    document.body.classList.toggle('vrbox-mode', active);
+    stereo.enabled = active;
+
+    if (active) {
+      // Touch dragging stays as a fallback until the gyroscope reports in.
+      gyro.start(() => camera.setAttribute('look-controls', 'enabled', false));
+      enterFullscreenLandscape();
+      if (navigator.wakeLock) navigator.wakeLock.request('screen').then(lock => { wakeLock = lock; }).catch(() => {});
+    } else {
+      gyro.stop();
+      camera.setAttribute('look-controls', 'enabled', true);
+      exitFullscreen();
+      if (wakeLock) wakeLock.release().catch(() => {});
+      wakeLock = null;
+      onExit();
+    }
+    window.dispatchEvent(new Event('resize'));
+  };
+
+  button.addEventListener('click', () => {
+    if (active) {
+      setActive(false);
+      return;
+    }
+    // Ask for the sensors first, while still inside the tap.
+    requestOrientationPermission().then(() => setActive(true));
+  });
+
+  return button;
+}
